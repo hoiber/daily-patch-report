@@ -3,6 +3,8 @@ node_modules
 dist
 **/dist
 **/*.tsbuildinfo
+target
+**/target
 .git
 .gitignore
 CLAUDE.md

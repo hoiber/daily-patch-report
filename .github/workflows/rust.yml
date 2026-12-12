@@ -1,0 +1,63 @@
+# Rust `api-server` crate (rust/api-server) — the in-progress rewrite of the TS api-server.
+# Runs alongside the pnpm pipeline in ci.yml. The persistence test needs a Postgres service;
+# it skips gracefully if the DB isn't reachable (Postgres remains optional at runtime).
+
+name: Rust
+
+on:
+  push:
+    branches: [staging, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust/api-server
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: dpr
+          POSTGRES_PASSWORD: dpr
+          POSTGRES_DB: dpr
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dpr"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      # Actions are pinned to commit SHAs (tag in the trailing comment), in keeping with the
+      # repo's supply-chain posture.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Version pinned to match rust-toolchain.toml (channel 1.100.1).
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # 1.100.1
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy (fail on warnings)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test
+        env:
+          DATABASE_URL: postgres://dpr:dpr@localhost:5432/dpr?sslmode=disable
