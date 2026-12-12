@@ -163,12 +163,13 @@ export const GetCvesSearchResponse = zod.array(GetCvesSearchResponseItem)
  * @summary Get extended historical CVE volume trend
  */
 export const getCvesTrendQueryDaysDefault = 30;
+export const getCvesTrendQueryDaysMin = 1;
 export const getCvesTrendQueryDaysMax = 90;
 
 
 
 export const GetCvesTrendQueryParams = zod.object({
-  "days": zod.coerce.number().int().min(1).max(getCvesTrendQueryDaysMax).default(getCvesTrendQueryDaysDefault).describe('Number of trailing days to cover (clamped to 1-90)')
+  "days": zod.coerce.number().int().min(getCvesTrendQueryDaysMin).max(getCvesTrendQueryDaysMax).default(getCvesTrendQueryDaysDefault).describe('Number of trailing days to cover (clamped to 1-90)')
 })
 
 export const GetCvesTrendResponseItem = zod.object({

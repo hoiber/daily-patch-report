@@ -35,24 +35,24 @@ packages:
 
 catalog:
   '@tailwindcss/vite': ^4.3.5
-  '@tanstack/react-query': ^5.107.1
+  '@tanstack/react-query': ^5.108.7
   '@types/node': ^25.9.9
-  '@types/react': ^19.3.0
+  '@types/react': ^19.3.3
   '@types/react-dom': ^19.3.0
-  '@vitejs/plugin-react': ^6.3.0
+  '@vitejs/plugin-react': ^6.3.1
   class-variance-authority: ^0.7.1
   clsx: ^2.1.1
   drizzle-orm: ^0.45.4
   framer-motion: ^12.43.0
-  lucide-react: ^1.73.0
+  lucide-react: ^1.89.0
   # Exact pin: keep react and react-dom in lockstep
   react: 19.3.1
   # Exact pin: keep react and react-dom in lockstep
   react-dom: 19.3.1
-  tailwind-merge: ^3.7.0
+  tailwind-merge: ^3.7.3
   tailwindcss: ^4.3.5
   tsx: ^4.23.15
-  vite: ^8.3.8
+  vite: ^8.4.2
   wouter: ^3.13.0
   zod: ^4.6.7
 
@@ -154,3 +154,7 @@ overrides:
   js-yaml: "^4.2.0"
   qs: "^6.15.2"
   "@babel/core": "^7.29.6"
+  # express 5.3 allows body-parser 2.3.x (trailing-bytes DoS, fixed in 2.4.0)
+  body-parser: "^2.4.0"
+  # @tailwindcss/typography pins 6.0.10 (quadratic selector parsing, fixed in 6.1.5)
+  "@tailwindcss/typography>postcss-selector-parser": "^6.1.6"
