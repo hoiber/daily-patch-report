@@ -9,7 +9,8 @@ use regex::Regex;
 use crate::cache::cache;
 use crate::kev::fetch_kev_catalog;
 use crate::models::{
-    CveChange, CveDetail, CveEntry, ErrorResponse, HealthStatus, KevEntry, TrendBucket,
+    CveChange, CveDetail, CveEntry, CveSummary, ErrorResponse, HealthStatus, KevEntry, Platform,
+    PlatformGroup, TrendBucket, VendorCount, WeeklyDigest,
 };
 use crate::nvd::{fetch_cve_by_id, fetch_daily_cves, fetch_weekly_cves, sort_weekly};
 use crate::severity::{parse_severity_name, Severity};
@@ -456,6 +457,199 @@ async fn metrics() -> Json<serde_json::Value> {
     }))
 }
 
+// ─── Summary / weekly digest ─────────────────────────────────────────────────
+
+fn count(cves: &[&CveEntry], pred: impl Fn(&CveEntry) -> bool) -> i64 {
+    cves.iter().filter(|c| pred(c)).count() as i64
+}
+
+fn is_sev(c: &CveEntry, s: Severity) -> bool {
+    c.severity == Some(s)
+}
+
+/// GET /cves/summary: counts over the last 24h. Mirrors routes/cves.ts.
+async fn summary() -> ApiResult<CveSummary> {
+    let kev_map = match fetch_kev_catalog().await {
+        Ok(m) => m,
+        Err(e) => {
+            tracing::error!(error = %e, "Failed to compute CVE summary");
+            return Err(upstream("Failed to fetch summary data"));
+        }
+    };
+    let cves = match fetch_daily_cves(&kev_map).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!(error = %e, "Failed to compute CVE summary");
+            return Err(upstream("Failed to fetch summary data"));
+        }
+    };
+    let all: Vec<&CveEntry> = cves.iter().collect();
+
+    // Top vendors by count; ties keep first-seen order, as the TS Map sort does.
+    let mut vendor_counts: Vec<(String, i64)> = Vec::new();
+    for c in &cves {
+        if let Some(v) = c.vendor.as_deref().filter(|v| !v.is_empty()) {
+            match vendor_counts.iter_mut().find(|(name, _)| name == v) {
+                Some((_, n)) => *n += 1,
+                None => vendor_counts.push((v.to_string(), 1)),
+            }
+        }
+    }
+    vendor_counts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    let top_vendors = vendor_counts
+        .into_iter()
+        .take(10)
+        .map(|(vendor, count)| VendorCount { vendor, count })
+        .collect();
+
+    // The report date is the calendar day in Brisbane (UTC+10, no daylight saving).
+    let brisbane = chrono::FixedOffset::east_opt(10 * 3600).unwrap();
+    let report_date = chrono::Utc::now()
+        .with_timezone(&brisbane)
+        .format("%Y-%m-%d")
+        .to_string();
+
+    Ok(Json(CveSummary {
+        report_date,
+        total_new: all.len() as i64,
+        critical: count(&all, |c| is_sev(c, Severity::Critical)),
+        high: count(&all, |c| is_sev(c, Severity::High)),
+        medium: count(&all, |c| is_sev(c, Severity::Medium)),
+        low: count(&all, |c| is_sev(c, Severity::Low)),
+        patched: count(&all, |c| c.has_known_patch),
+        unpatched: count(&all, |c| !c.has_known_patch),
+        known_exploited: count(&all, |c| c.is_known_exploited),
+        // KEV additions today aren't directly queryable without a date diff (same as TS).
+        new_kev_entries: 0,
+        top_vendors,
+    }))
+}
+
+const ALL_PLATFORMS: [Platform; 11] = [
+    Platform::Windows,
+    Platform::MacOS,
+    Platform::Linux,
+    Platform::IOS,
+    Platform::Android,
+    Platform::Network,
+    Platform::Server,
+    Platform::Cloud,
+    Platform::Browser,
+    Platform::Firmware,
+    Platform::Other,
+];
+
+fn digest_severity_rank(s: Option<Severity>) -> u8 {
+    match s {
+        Some(Severity::Critical) => 0,
+        Some(Severity::High) => 1,
+        Some(Severity::Medium) => 2,
+        Some(Severity::Low) => 3,
+        None => 4,
+    }
+}
+
+/// GET /cves/digest: per-platform and per-day breakdown of the weekly list.
+/// Mirrors routes/cves.ts.
+async fn digest() -> ApiResult<WeeklyDigest> {
+    let kev_map = match fetch_kev_catalog().await {
+        Ok(m) => m,
+        Err(e) => {
+            tracing::error!(error = %e, "Failed to build weekly digest");
+            return Err(upstream("Failed to fetch weekly digest data"));
+        }
+    };
+    let cves = match fetch_weekly_cves(&kev_map, false).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!(error = %e, "Failed to build weekly digest");
+            return Err(upstream("Failed to fetch weekly digest data"));
+        }
+    };
+    Ok(Json(build_digest(&cves, chrono::Utc::now())))
+}
+
+fn build_digest(cves: &[CveEntry], now: chrono::DateTime<chrono::Utc>) -> WeeklyDigest {
+    let week_ago = now - chrono::Duration::days(7);
+    let all: Vec<&CveEntry> = cves.iter().collect();
+
+    let mut platform_groups: Vec<PlatformGroup> = ALL_PLATFORMS
+        .iter()
+        .map(|&platform| {
+            let group: Vec<&CveEntry> = cves
+                .iter()
+                .filter(|c| c.platforms.contains(&platform))
+                .collect();
+            let mut top: Vec<&CveEntry> = group.clone();
+            // Stable sort, like Array.prototype.sort: severity, then CVSS descending.
+            top.sort_by(|a, b| {
+                digest_severity_rank(a.severity)
+                    .cmp(&digest_severity_rank(b.severity))
+                    .then_with(|| {
+                        b.cvss_score
+                            .unwrap_or(0.0)
+                            .partial_cmp(&a.cvss_score.unwrap_or(0.0))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+            });
+            PlatformGroup {
+                platform,
+                total: group.len() as i64,
+                critical: count(&group, |c| is_sev(c, Severity::Critical)),
+                high: count(&group, |c| is_sev(c, Severity::High)),
+                medium: count(&group, |c| is_sev(c, Severity::Medium)),
+                low: count(&group, |c| is_sev(c, Severity::Low)),
+                patched: count(&group, |c| c.has_known_patch),
+                unpatched: count(&group, |c| !c.has_known_patch),
+                known_exploited: count(&group, |c| c.is_known_exploited),
+                top_cves: top.into_iter().take(5).cloned().collect(),
+            }
+        })
+        .filter(|g| g.total > 0)
+        .collect();
+    platform_groups.sort_by_key(|g| std::cmp::Reverse(g.total));
+
+    // One bucket per UTC calendar day, starting at week_ago (7 buckets, as in TS).
+    let mut daily_trend: Vec<TrendBucket> = (0..7)
+        .map(|d| TrendBucket {
+            date: (week_ago + chrono::Duration::days(d))
+                .format("%Y-%m-%d")
+                .to_string(),
+            total: 0,
+            critical: 0,
+            high: 0,
+            medium: 0,
+            low: 0,
+        })
+        .collect();
+    for c in cves {
+        let day = c.published_date.split('T').next().unwrap_or("");
+        if let Some(b) = daily_trend.iter_mut().find(|b| b.date == day) {
+            b.total += 1;
+            match c.severity {
+                Some(Severity::Critical) => b.critical += 1,
+                Some(Severity::High) => b.high += 1,
+                Some(Severity::Medium) => b.medium += 1,
+                Some(Severity::Low) => b.low += 1,
+                None => {}
+            }
+        }
+    }
+    daily_trend.sort_by(|a, b| a.date.cmp(&b.date));
+
+    WeeklyDigest {
+        start_date: week_ago.format("%Y-%m-%d").to_string(),
+        end_date: now.format("%Y-%m-%d").to_string(),
+        total_cves: all.len() as i64,
+        critical: count(&all, |c| is_sev(c, Severity::Critical)),
+        high: count(&all, |c| is_sev(c, Severity::High)),
+        patched: count(&all, |c| c.has_known_patch),
+        known_exploited: count(&all, |c| c.is_known_exploited),
+        platform_groups,
+        daily_trend,
+    }
+}
+
 // ─── Router ───────────────────────────────────────────────────────────────────
 
 pub fn router() -> Router {
@@ -467,6 +661,8 @@ pub fn router() -> Router {
         .route("/api/cves/changes", get(changes))
         .route("/api/cves/search", get(search))
         .route("/api/cves/trend", get(trend))
+        .route("/api/cves/summary", get(summary))
+        .route("/api/cves/digest", get(digest))
         .route("/api/cves/{cveId}", get(cve_by_id))
         .route("/api/metrics", get(metrics))
         .merge(crate::patch_tuesday::router())

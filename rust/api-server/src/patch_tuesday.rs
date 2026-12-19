@@ -149,16 +149,40 @@ struct MsrcUpdates {
 struct MsrcUpdate {
     #[serde(rename = "ID")]
     id: String,
-    #[serde(rename = "DocumentTitle")]
-    document_title: MsrcValue,
+    #[serde(rename = "DocumentTitle", default)]
+    document_title: MsrcText,
     #[serde(rename = "InitialReleaseDate")]
     initial_release_date: String,
 }
 
+/// MSRC's /updates sends `DocumentTitle` as a plain string, while CVRF documents
+/// wrap text as `{ "Value": ... }`. Accept either so a format difference can't
+/// fail the whole release list.
 #[derive(Deserialize)]
-struct MsrcValue {
-    #[serde(rename = "Value", default)]
-    value: String,
+#[serde(untagged)]
+enum MsrcText {
+    Plain(String),
+    Wrapped {
+        #[serde(rename = "Value", default)]
+        value: String,
+    },
+    Other(serde::de::IgnoredAny),
+}
+
+impl Default for MsrcText {
+    fn default() -> Self {
+        MsrcText::Plain(String::new())
+    }
+}
+
+impl MsrcText {
+    fn text(&self) -> &str {
+        match self {
+            MsrcText::Plain(s) => s,
+            MsrcText::Wrapped { value } => value,
+            MsrcText::Other(_) => "",
+        }
+    }
 }
 
 async fn fetch_releases() -> Result<Vec<PtRelease>, String> {
@@ -192,10 +216,10 @@ async fn fetch_releases() -> Result<Vec<PtRelease>, String> {
         .filter(|r| id_re.is_match(&r.id))
         .map(|r| PtRelease {
             id: r.id.clone(),
-            title: if r.document_title.value.is_empty() {
+            title: if r.document_title.text().is_empty() {
                 r.id.clone()
             } else {
-                r.document_title.value.clone()
+                r.document_title.text().to_string()
             },
             release_date: r
                 .initial_release_date
@@ -1073,6 +1097,33 @@ pub fn router() -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn msrc_updates_accept_plain_and_wrapped_titles() {
+        // The live /updates feed sends DocumentTitle as a plain string; this used to
+        // fail the whole decode and 502 every Patch Tuesday route.
+        let json = r#"{"value":[
+            {"ID":"2026-Dec","Alias":"2026-Dec","DocumentTitle":"December 2026 Security Updates","Severity":null,"InitialReleaseDate":"2026-12-09T08:00:00Z","CurrentReleaseDate":"2026-12-09T08:00:00Z","CvrfUrl":"x"},
+            {"ID":"2026-Nov","DocumentTitle":{"Value":"November 2026 Security Updates"},"InitialReleaseDate":"2026-11-11T08:00:00Z"},
+            {"ID":"2026-Oct","DocumentTitle":null,"InitialReleaseDate":"2026-10-14T08:00:00Z"},
+            {"ID":"2026-Sep","InitialReleaseDate":"2026-09-09T08:00:00Z"}
+        ]}"#;
+        let parsed: MsrcUpdates = serde_json::from_str(json).unwrap();
+        let titles: Vec<&str> = parsed
+            .value
+            .iter()
+            .map(|u| u.document_title.text())
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                "December 2026 Security Updates",
+                "November 2026 Security Updates",
+                "",
+                ""
+            ]
+        );
+    }
 
     #[test]
     fn parses_standard_rss_item() {

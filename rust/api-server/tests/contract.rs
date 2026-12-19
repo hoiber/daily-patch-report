@@ -471,6 +471,46 @@ async fn contract_gate() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(!body.to_string().contains("script"));
 
+    // GET /api/cves/summary and /api/cves/digest are real routes, not CVE IDs
+    // (they used to fall through to /api/cves/{cveId} and 502).
+    let (status, daily) = http_get(&app_addr, "/api/cves/daily").await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = http_get(&app_addr, "/api/cves/summary").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["totalNew"], daily.as_array().unwrap().len());
+    for key in [
+        "reportDate",
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "patched",
+        "unpatched",
+        "knownExploited",
+        "newKevEntries",
+        "topVendors",
+    ] {
+        assert!(body.get(key).is_some(), "summary missing {key}");
+    }
+    let (status, body) = http_get(&app_addr, "/api/cves/digest").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["totalCves"], 3);
+    assert_eq!(body["dailyTrend"].as_array().unwrap().len(), 7);
+    let group_total: i64 = body["platformGroups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| {
+            assert!(g["topCves"].as_array().unwrap().len() <= 5);
+            serde_json::from_value::<Vec<CveEntry>>(g["topCves"].clone()).unwrap();
+            g["total"].as_i64().unwrap()
+        })
+        .sum();
+    assert!(
+        group_total >= 3,
+        "every CVE lands in at least one platform group"
+    );
+
     // Apple patch routes reject unknown platforms before any upstream fetch.
     let (status, _) = http_get(&app_addr, "/api/apple/cves/android/14").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);

@@ -20,7 +20,9 @@ use crate::url_safety::is_safe_http_url;
 
 #[derive(Deserialize)]
 pub struct NvdResponse {
-    #[serde(default)]
+    // NVD sends `totalResults`. Without the rename this silently defaulted to 0
+    // and fetch_nvd_entries stopped after the first page.
+    #[serde(rename = "totalResults", default)]
     pub total_results: i64,
     #[serde(default)]
     pub vulnerabilities: Vec<NvdItem>,
@@ -744,3 +746,18 @@ pub async fn warm_weekly_cache() {
 // Silence unused-import warning for Platform (re-exported for parity with the TS module).
 #[allow(unused)]
 fn _platform_type(_: Platform) {}
+
+#[cfg(test)]
+mod response_tests {
+    use super::*;
+
+    #[test]
+    fn nvd_response_reads_camel_case_total_results() {
+        // Without the rename, totalResults defaulted to 0 and paging stopped after page one.
+        let r: NvdResponse = serde_json::from_str(
+            r#"{"resultsPerPage":2000,"startIndex":0,"totalResults":4555,"vulnerabilities":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(r.total_results, 4555);
+    }
+}

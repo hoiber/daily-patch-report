@@ -165,3 +165,59 @@ pub struct TrendBucket {
     pub medium: i64,
     pub low: i64,
 }
+
+/// `#/components/schemas/VendorCount`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorCount {
+    pub vendor: String,
+    pub count: i64,
+}
+
+/// `#/components/schemas/CveSummary`: counts over the last 24h of CVEs.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CveSummary {
+    pub report_date: String,
+    pub total_new: i64,
+    pub critical: i64,
+    pub high: i64,
+    pub medium: i64,
+    pub low: i64,
+    pub patched: i64,
+    pub unpatched: i64,
+    pub known_exploited: i64,
+    pub new_kev_entries: i64,
+    pub top_vendors: Vec<VendorCount>,
+}
+
+/// `#/components/schemas/PlatformGroup`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformGroup {
+    pub platform: Platform,
+    pub total: i64,
+    pub critical: i64,
+    pub high: i64,
+    pub medium: i64,
+    pub low: i64,
+    pub patched: i64,
+    pub unpatched: i64,
+    pub known_exploited: i64,
+    pub top_cves: Vec<CveEntry>,
+}
+
+/// `#/components/schemas/WeeklyDigest`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeeklyDigest {
+    pub start_date: String,
+    pub end_date: String,
+    pub total_cves: i64,
+    pub critical: i64,
+    pub high: i64,
+    pub patched: i64,
+    pub known_exploited: i64,
+    pub platform_groups: Vec<PlatformGroup>,
+    pub daily_trend: Vec<TrendBucket>,
+}
